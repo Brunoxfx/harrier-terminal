@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+telethon
+aiosqlite
+python-multipart
+cryptg
+pydantic
+pydantic-settings
+aiofiles
+python-jose[cryptography]
+qrcode
+Pillow
+aiohttp
