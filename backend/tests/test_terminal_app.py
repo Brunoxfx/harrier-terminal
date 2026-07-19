@@ -5,7 +5,10 @@ from terminal_app import HarrierTerminal
 
 @pytest.mark.asyncio
 async def test_terminal_renders_on_desktop_and_android_sizes(monkeypatch):
+    channel_requests = 0
+
     async def fake_request(method, path, **kwargs):
+        nonlocal channel_requests
         if path == "/jobs":
             return [{
                 "id": "job-1", "status": "completed", "channel_target": "source",
@@ -14,7 +17,11 @@ async def test_terminal_renders_on_desktop_and_android_sizes(monkeypatch):
         if path == "/auth/sessions":
             return [{"phone": "+5511", "display_name": "Test"}]
         if path == "/channels":
-            return [{"id": 123, "name": "Updates", "username": "updates", "type": "channel", "is_forum": False}]
+            channel_requests += 1
+            return [
+                {"id": 123, "name": "Updates", "username": "updates", "type": "channel", "is_forum": False},
+                {"id": 456, "name": "Selected", "username": "selected", "type": "channel", "is_forum": False},
+            ]
         if path == "/automation/tasks":
             return []
         if path == "/jobs/job-1":
@@ -32,3 +39,10 @@ async def test_terminal_renders_on_desktop_and_android_sizes(monkeypatch):
             assert len(app.query("TabPane")) == 6
             await app.load_channels()
             assert app.query_one("#new-channel-select").value == "@updates"
+            app.query_one("#new-channel-select").value = "@selected"
+            app.query_one("#new-destination-select").value = "@updates"
+            requests_before_refresh = channel_requests
+            await app.refresh_all()
+            assert channel_requests == requests_before_refresh
+            assert app.query_one("#new-channel-select").value == "@selected"
+            assert app.query_one("#new-destination-select").value == "@updates"

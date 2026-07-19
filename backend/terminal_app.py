@@ -66,6 +66,7 @@ class HarrierTerminal(App):
         self.selected_job_id: str | None = None
         self.jobs: list[dict] = []
         self.loaded_channel_phone: str | None = None
+        self.session_options: tuple[tuple[str, str], ...] = ()
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -218,6 +219,10 @@ class HarrierTerminal(App):
         if sessions is None:
             return
         options = [((item.get("display_name") or item["phone"]), item["phone"]) for item in sessions]
+        signature = tuple((str(label), str(value)) for label, value in options)
+        if signature == self.session_options:
+            return
+        self.session_options = signature
         for selector in ("#new-session", "#lookup-session"):
             widget = self.query_one(selector, Select)
             current = widget.value
@@ -243,13 +248,22 @@ class HarrierTerminal(App):
             kind = "forum" if channel.get("is_forum") else channel.get("type", "channel")
             options.append((f"{channel.get('name') or target}  [{kind}]", target))
         selector = self.query_one("#new-channel-select", Select)
-        selector.set_options(options)
+        current_source = selector.value
         destination_selector = self.query_one("#new-destination-select", Select)
+        current_destination = destination_selector.value
+        available_values = {value for _, value in options}
+        phone_changed = self.loaded_channel_phone != str(session)
+        selector.set_options(options)
         destination_selector.set_options(options)
-        if options:
+        if current_source in available_values:
+            selector.value = current_source
+        elif options:
             selector.value = options[0][1]
+        if current_destination in available_values:
+            destination_selector.value = current_destination
         self.loaded_channel_phone = str(session)
-        self._notice(f"Loaded {len(options)} channels and groups")
+        if refresh or phone_changed:
+            self._notice(f"Loaded {len(options)} channels and groups")
 
     async def refresh_detail(self) -> None:
         job = await self._safe(self.api.request("GET", f"/jobs/{self.selected_job_id}"))
