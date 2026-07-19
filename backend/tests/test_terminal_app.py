@@ -13,6 +13,8 @@ async def test_terminal_renders_on_desktop_and_android_sizes(monkeypatch):
             }]
         if path == "/auth/sessions":
             return [{"phone": "+5511", "display_name": "Test"}]
+        if path == "/channels":
+            return [{"id": 123, "name": "Updates", "username": "updates", "type": "channel", "is_forum": False}]
         if path == "/automation/tasks":
             return []
         if path == "/jobs/job-1":
@@ -28,3 +30,5 @@ async def test_terminal_renders_on_desktop_and_android_sizes(monkeypatch):
             await pilot.pause(0.2)
             assert app.query_one("#jobs-table").row_count == 1
             assert len(app.query("TabPane")) == 6
+            await app.load_channels()
+            assert app.query_one("#new-channel-select").value == "@updates"

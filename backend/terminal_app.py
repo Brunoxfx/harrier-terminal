@@ -65,6 +65,7 @@ class HarrierTerminal(App):
         self.local = local
         self.selected_job_id: str | None = None
         self.jobs: list[dict] = []
+        self.loaded_channel_phone: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -85,18 +86,29 @@ class HarrierTerminal(App):
                 yield DataTable(id="jobs-table", cursor_type="row", zebra_stripes=True)
             with TabPane("New scrape", id="new"):
                 with VerticalScroll(id="new-scroll"):
-                    yield Label("Source channel / username / link")
-                    yield Input(placeholder="@source or t.me/source", id="new-channel")
                     yield Label("Telegram session")
                     yield Select([], id="new-session", prompt="Authenticate an account first")
+                    with Horizontal(classes="row"):
+                        yield Label("Channels and groups already available to this account", classes="grow")
+                        yield Button("Refresh channels", id="refresh-channels")
+                    yield Select([], id="new-channel-select", prompt="Select a channel or group")
+                    yield Label("Or enter a channel / username / link manually")
+                    yield Input(placeholder="@source, t.me/source, or channel ID", id="new-channel")
                     yield Checkbox("Download media", value=True, id="new-download")
                     yield Checkbox("Save message text", value=True, id="new-text")
                     yield Checkbox("Automatically repost downloaded media", id="new-repost")
-                    yield Input(placeholder="@destination", id="new-destination")
+                    yield Label("Destination channel (when automatic repost is enabled)")
+                    yield Select([], id="new-destination-select", prompt="Select the destination channel")
+                    yield Input(placeholder="Or enter @destination manually", id="new-destination")
                     yield Input(placeholder="Message limit (0 = unlimited)", id="new-message-limit", type="integer")
                     yield Input(placeholder="Media limit (0 = unlimited)", id="new-media-limit", type="integer")
-                    yield Checkbox("Continuous scraping", id="new-continuous")
-                    yield Input(value="300", placeholder="Cycle interval in seconds", id="new-interval", type="integer")
+                    yield Checkbox("Continuous scraping — keep checking for new messages", id="new-continuous")
+                    yield Static(
+                        "After one scraping cycle finishes, Harrier waits and checks the same channel again. "
+                        "Use this only when you want ongoing monitoring.",
+                    )
+                    yield Label("Wait between checks (minutes)")
+                    yield Input(value="5", placeholder="5 minutes", id="new-interval", type="integer")
                     yield Button("Start scraping", id="create-job", variant="success")
             with TabPane("Job detail", id="detail"):
                 yield Static("Select a job from the Jobs tab.", id="job-info")
@@ -215,6 +227,30 @@ class HarrierTerminal(App):
             elif options:
                 widget.value = options[0][1]
 
+    async def load_channels(self, refresh: bool = False) -> None:
+        session = self.query_one("#new-session", Select).value
+        if session is Select.BLANK:
+            self.query_one("#new-channel-select", Select).set_options([])
+            return
+        channels = await self._safe(self.api.request(
+            "GET", "/channels", params={"phone": session, "refresh": str(refresh).lower()},
+        ))
+        if channels is None or not isinstance(channels, list):
+            return
+        options = []
+        for channel in channels:
+            target = f"@{channel['username']}" if channel.get("username") else f"-100{channel['id']}"
+            kind = "forum" if channel.get("is_forum") else channel.get("type", "channel")
+            options.append((f"{channel.get('name') or target}  [{kind}]", target))
+        selector = self.query_one("#new-channel-select", Select)
+        selector.set_options(options)
+        destination_selector = self.query_one("#new-destination-select", Select)
+        destination_selector.set_options(options)
+        if options:
+            selector.value = options[0][1]
+        self.loaded_channel_phone = str(session)
+        self._notice(f"Loaded {len(options)} channels and groups")
+
     async def refresh_detail(self) -> None:
         job = await self._safe(self.api.request("GET", f"/jobs/{self.selected_job_id}"))
         tasks = await self._safe(self.api.request("GET", f"/jobs/{self.selected_job_id}/repost-tasks"))
@@ -289,6 +325,8 @@ class HarrierTerminal(App):
             await self.action_pause_resume()
         elif button_id == "create-job":
             await self.create_job()
+        elif button_id == "refresh-channels":
+            await self.load_channels(refresh=True)
         elif button_id == "request-code":
             await self._safe(self.api.request("POST", "/auth/request-code", json={"phone": self._value("#auth-phone")}), "Code requested")
         elif button_id == "verify-code":
@@ -333,13 +371,26 @@ class HarrierTerminal(App):
 
     async def create_job(self) -> None:
         repost = self.query_one("#new-repost", Checkbox).value
-        destination = self._value("#new-destination")
+        selected_destination = self.query_one("#new-destination-select", Select).value
+        destination = self._value("#new-destination") or (
+            "" if selected_destination is Select.BLANK else str(selected_destination)
+        )
         session = self.query_one("#new-session", Select).value
         if session is Select.BLANK:
             self._notice("Authenticate a Telegram account first", "error")
             return
+        selected_channel = self.query_one("#new-channel-select", Select).value
+        manual_channel = self._value("#new-channel")
+        channel_target = manual_channel or ("" if selected_channel is Select.BLANK else str(selected_channel))
+        if not channel_target:
+            self._notice("Select a channel or enter one manually", "error")
+            return
+        if repost and not destination:
+            self._notice("Select or enter a destination channel", "error")
+            return
+        interval_minutes = max(1, int(self._value("#new-interval") or 5))
         payload = {
-            "channel_target": self._value("#new-channel"), "session_phone": session,
+            "channel_target": channel_target, "session_phone": session,
             "options": {
                 "download_media": self.query_one("#new-download", Checkbox).value,
                 "scrape_text": self.query_one("#new-text", Checkbox).value,
@@ -348,7 +399,7 @@ class HarrierTerminal(App):
                 "message_limit": int(self._value("#new-message-limit") or 0),
                 "media_limit": int(self._value("#new-media-limit") or 0),
                 "continuous": self.query_one("#new-continuous", Checkbox).value,
-                "continuous_interval": int(self._value("#new-interval") or 300),
+                "continuous_interval": interval_minutes * 60,
             },
         }
         result = await self._safe(self.api.request("POST", "/jobs", json=payload), "Scraping started")
@@ -376,6 +427,11 @@ class HarrierTerminal(App):
                 self.query_one("#settings-download-dirs", Input).value = "; ".join(data.get("download_dirs") or [])
                 self.query_one("#settings-webhook", Input).value = data.get("webhook_url") or ""
                 self.query_one("#settings-keywords", Input).value = data.get("webhook_keywords") or ""
+
+    async def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "new-session" and event.value is not Select.BLANK:
+            if str(event.value) != self.loaded_channel_phone:
+                await self.load_channels()
 
     async def on_unmount(self) -> None:
         await self.api.close()
