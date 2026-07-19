@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Plus, LayoutGrid, List } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Plus, Send } from 'lucide-react'
 import { JobCard } from './JobCard'
 import { NewJobModal } from './NewJobModal'
 import { useJobs } from '../hooks/useJobs'
@@ -20,9 +21,14 @@ export function JobsPage({ wsEvents }) {
           <h1 style={{ fontWeight: 700, fontSize: '1.4rem', letterSpacing: '-0.03em', marginBottom: '0.2rem' }}>Jobs</h1>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>{jobs.length} total</p>
         </div>
-        <button className="btn btn-primary" onClick={() => setShowModal(true)}>
-          <Plus size={16} /> New Job
-        </button>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <Link className="btn btn-secondary" to="/album-reposter">
+            <Send size={16} /> Repost Albums
+          </Link>
+          <button className="btn btn-primary" onClick={() => setShowModal(true)}>
+            <Plus size={16} /> New Job
+          </button>
+        </div>
       </div>
 
       <div style={{ display: 'flex', gap: '0.25rem', flexWrap: 'wrap' }}>

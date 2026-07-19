@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import {
   Save, Loader2, Plus, Trash2, LogOut, User,
-  Key, FolderOpen, Webhook, Bell,
+  Key, FolderOpen, Webhook, Bell, HardDrive,
 } from 'lucide-react'
 import { settingsApi, authApi } from '../api/client'
 import { useToast } from './Toast'
@@ -13,6 +13,7 @@ export function Settings() {
     api_id: '',
     api_hash: '',
     download_dir: '',
+    download_dirs: [''],
     webhook_url: '',
     webhook_keywords: '',
   })
@@ -33,6 +34,7 @@ export function Settings() {
         api_id: s.api_id || '',
         api_hash: s.api_hash || '',
         download_dir: s.download_dir || '',
+        download_dirs: (s.download_dirs && s.download_dirs.length ? s.download_dirs : [s.download_dir || '']),
         webhook_url: s.webhook_url || '',
         webhook_keywords: s.webhook_keywords || '',
       })
@@ -47,10 +49,14 @@ export function Settings() {
     e.preventDefault()
     setSaving(true)
     try {
+      const downloadDirs = (settings.download_dirs || [])
+        .map((dir) => dir.trim())
+        .filter(Boolean)
       await settingsApi.update({
         api_id: settings.api_id ? parseInt(settings.api_id) : undefined,
         api_hash: settings.api_hash || undefined,
-        download_dir: settings.download_dir || undefined,
+        download_dir: downloadDirs[0] || settings.download_dir || undefined,
+        download_dirs: downloadDirs,
         webhook_url: settings.webhook_url,
         webhook_keywords: settings.webhook_keywords,
       })
@@ -70,6 +76,37 @@ export function Settings() {
     } catch (err) {
       toast('Failed', err.response?.data?.detail || 'Could not remove session', 'error')
     }
+  }
+
+  const updateDownloadDir = (index, value) => {
+    setFormSettings((prev) => {
+      const nextDirs = [...(prev.download_dirs || [''])]
+      nextDirs[index] = value
+      return {
+        ...prev,
+        download_dir: index === 0 ? value : prev.download_dir,
+        download_dirs: nextDirs,
+      }
+    })
+  }
+
+  const addDownloadDir = () => {
+    setFormSettings((prev) => ({
+      ...prev,
+      download_dirs: [...(prev.download_dirs || ['']), ''],
+    }))
+  }
+
+  const removeDownloadDir = (index) => {
+    setFormSettings((prev) => {
+      const nextDirs = (prev.download_dirs || ['']).filter((_, i) => i !== index)
+      const normalizedDirs = nextDirs.length ? nextDirs : ['']
+      return {
+        ...prev,
+        download_dir: normalizedDirs[0] || '',
+        download_dirs: normalizedDirs,
+      }
+    })
   }
 
   if (showAuth) {
@@ -122,12 +159,43 @@ export function Settings() {
           </div>
 
           <div className="form-group">
-            <label className="label"><FolderOpen size={13} style={{ display: 'inline', marginRight: 4 }} />Download Directory</label>
-            <input
-              value={settings.download_dir}
-              onChange={(e) => setFormSettings((p) => ({ ...p, download_dir: e.target.value }))}
-              placeholder="/home/user/Downloads/Harrier"
-            />
+            <label className="label"><FolderOpen size={13} style={{ display: 'inline', marginRight: 4 }} />Storage Locations</label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+              {(settings.download_dirs || ['']).map((dir, index) => (
+                <div key={index} style={{ display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', gap: '0.55rem', alignItems: 'center' }}>
+                  <span
+                    className="badge"
+                    style={{
+                      background: index === 0 ? 'var(--accent-muted)' : 'var(--bg-elevated)',
+                      color: index === 0 ? 'var(--text-accent)' : 'var(--text-secondary)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <HardDrive size={12} /> {index + 1}
+                  </span>
+                  <input
+                    value={dir}
+                    onChange={(e) => updateDownloadDir(index, e.target.value)}
+                    placeholder={index === 0 ? 'D:\\Harrier' : 'E:\\Harrier'}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-icon"
+                    onClick={() => removeDownloadDir(index)}
+                    title="Remove storage location"
+                    aria-label="Remove storage location"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={addDownloadDir} style={{ alignSelf: 'flex-start', marginTop: '0.15rem' }}>
+              <Plus size={14} /> Add Storage
+            </button>
+            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+              Harrier uses the first location, then moves to the next one when a drive is full.
+            </div>
           </div>
 
           <hr className="divider" />

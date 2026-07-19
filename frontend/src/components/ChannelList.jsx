@@ -11,8 +11,10 @@ export function ChannelList({ onStartJob }) {
   const [sessions, setSessions] = useState([])
   const [selectedPhone, setSelectedPhone] = useState('')
   const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('all')
+  const [loadedPhone, setLoadedPhone] = useState('')
 
   useEffect(() => {
     authApi.getSessions().then(({ data }) => {
@@ -22,15 +24,20 @@ export function ChannelList({ onStartJob }) {
   }, [])
 
   useEffect(() => {
-    if (selectedPhone) load()
+    if (selectedPhone && selectedPhone !== loadedPhone) load(false)
   }, [selectedPhone])
 
-  const load = async () => {
+  const load = async (refresh = false) => {
     setLoading(true)
+    setError('')
     try {
-      const { data } = await channelsApi.list(selectedPhone)
+      const { data } = await channelsApi.list(selectedPhone, refresh)
       setChannels(data)
-    } catch (_) {}
+      setLoadedPhone(selectedPhone)
+    } catch (err) {
+      const detail = err.response?.data?.detail
+      setError(typeof detail === 'string' ? detail : 'Could not load channels right now')
+    }
     setLoading(false)
   }
 
@@ -63,7 +70,7 @@ export function ChannelList({ onStartJob }) {
               ))}
             </select>
           )}
-          <button className="btn btn-ghost btn-sm btn-icon" onClick={load} disabled={loading} title="Refresh">
+          <button className="btn btn-ghost btn-sm btn-icon" onClick={() => load(true)} disabled={loading} title="Refresh">
             <RefreshCw size={14} style={loading ? { animation: 'spin 0.8s linear infinite' } : {}} />
           </button>
         </div>
@@ -114,6 +121,10 @@ export function ChannelList({ onStartJob }) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem', gap: '0.75rem', color: 'var(--text-muted)', fontSize: '0.875rem' }}>
           <Loader2 size={16} style={{ animation: 'spin 0.8s linear infinite' }} />
           Loading dialogs...
+        </div>
+      ) : error ? (
+        <div style={{ padding: '1.25rem', color: 'var(--warning)', background: 'var(--warning-muted)', borderRadius: 'var(--radius)', fontSize: '0.85rem' }}>
+          {error}
         </div>
       ) : filtered.length === 0 ? (
         <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.875rem', border: '1px dashed var(--border)', borderRadius: 'var(--radius)' }}>

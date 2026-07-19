@@ -97,6 +97,11 @@ if [ ! -f "$VENV/bin/uvicorn" ]; then
   echo "[harrier] Python dependencies installed."
 fi
 
+if ! "$VENV/bin/python" -c 'import httpx, bs4, telegram' >/dev/null 2>&1; then
+  echo "[harrier] Installing automation dependencies..."
+  "$VENV/bin/pip" install -q -r "$BACKEND/requirements.txt"
+fi
+
 if [ ! -d "$FRONTEND/node_modules" ]; then
   echo "[harrier] Installing frontend dependencies..."
   cd "$FRONTEND" && npm install
@@ -106,8 +111,8 @@ fi
 cleanup() {
   echo ""
   echo "[harrier] Shutting down..."
-  kill "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
-  wait "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
+  kill "$BOT_PID" "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
+  wait "$BOT_PID" "$BACKEND_PID" "$FRONTEND_PID" 2>/dev/null || true
   exit 0
 }
 trap cleanup INT TERM
@@ -138,6 +143,16 @@ echo "[harrier] Starting frontend..."
 cd "$FRONTEND"
 npm run dev 2>&1 | sed 's/^/[frontend] /' &
 FRONTEND_PID=$!
+
+cd "$BACKEND"
+if "$VENV/bin/python" -c 'from config import settings; raise SystemExit(0 if settings.telegram_bot_token else 1)' >/dev/null 2>&1; then
+  echo "[harrier] Starting Telegram control bot..."
+  "$VENV/bin/python" -m bot_main 2>&1 | sed 's/^/[telegram-bot] /' &
+  BOT_PID=$!
+else
+  BOT_PID=""
+  echo "[harrier] Telegram control bot disabled (TELEGRAM_BOT_TOKEN is empty)."
+fi
 
 sleep 1
 echo ""

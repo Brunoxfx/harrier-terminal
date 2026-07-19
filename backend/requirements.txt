@@ -11,3 +11,7 @@ python-jose[cryptography]
 qrcode
 Pillow
 aiohttp
+httpx
+beautifulsoup4
+python-telegram-bot>=21,<23
+textual>=0.86,<9

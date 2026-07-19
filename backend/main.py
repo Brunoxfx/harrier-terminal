@@ -1,25 +1,42 @@
 import asyncio
 import uuid
+import time
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from telethon.errors import FloodWaitError
 
 from config import settings
 from database import (
     init_db, list_jobs, get_job, update_job, delete_job,
     get_messages, get_media, get_topics_for_job,
     list_sessions, get_setting, set_setting,
+    list_albums_aggregate, get_album, list_repost_tasks,
 )
 from broadcaster import manager
 from models import (
     RequestCodeRequest, VerifyCodeRequest,
     CreateJobRequest, PatchJobRequest, UpdateSettingsRequest,
+    RepostAlbumsRequest, RepostJobMediaRequest,
+    AutomationEnqueueRequest, AutomationMonitorRequest, AutomationRenameRequest,
 )
 import auth as auth_module
 import jobs as jobs_module
 import export as export_module
 import lookup as lookup_module
+import poster as poster_module
+from storage import parse_storage_roots, storage_roots_to_json
+from automation import AutomationService
+from repost_queue import RepostQueueService
+
+
+CHANNEL_CACHE_TTL_SECONDS = 120
+CHANNEL_FLOOD_GRACE_SECONDS = 5
+_channels_cache: dict[str, dict] = {}
+_channels_locks: dict[str, asyncio.Lock] = {}
+automation_service = AutomationService()
+repost_queue_service = RepostQueueService()
 
 
 @asynccontextmanager
@@ -28,10 +45,37 @@ async def lifespan(app: FastAPI):
     for job in await list_jobs():
         if job["status"] in ("running", "paused", "waiting", "pending"):
             await update_job(job["id"], status="stopped", error_message="Interrupted by server restart")
-    yield
+    stop_event = asyncio.Event()
+    worker_task = asyncio.create_task(automation_service.worker_loop(stop_event))
+    repost_worker_task = asyncio.create_task(repost_queue_service.worker_loop(stop_event))
+    app.state.automation_stop = stop_event
+    app.state.automation_worker = worker_task
+    app.state.repost_worker = repost_worker_task
+    if not settings.telegram_bot_token:
+        print("[harrier] TELEGRAM_BOT_TOKEN not configured; Telegram control bot disabled")
+    try:
+        yield
+    finally:
+        stop_event.set()
+        worker_task.cancel()
+        repost_worker_task.cancel()
+        await asyncio.gather(worker_task, repost_worker_task, return_exceptions=True)
 
 
 app = FastAPI(title="Harrier API", version="1.0.0", lifespan=lifespan)
+
+
+def _is_loopback(host: str | None) -> bool:
+    return (host or "") in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+@app.middleware("http")
+async def protect_remote_api(request: Request, call_next):
+    if settings.api_token and not _is_loopback(request.client.host if request.client else None):
+        supplied = request.headers.get("authorization", "")
+        if supplied != f"Bearer {settings.api_token}":
+            return JSONResponse({"detail": "Invalid or missing Harrier API token"}, status_code=401)
+    return await call_next(request)
 
 app.add_middleware(
     CORSMiddleware,
@@ -44,6 +88,11 @@ app.add_middleware(
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
+    if settings.api_token and not _is_loopback(ws.client.host if ws.client else None):
+        supplied = ws.query_params.get("token", "")
+        if supplied != settings.api_token:
+            await ws.close(code=1008)
+            return
     await manager.connect(ws)
     try:
         while True:
@@ -107,13 +156,47 @@ async def get_sessions():
 
 
 @app.get("/channels")
-async def get_channels(phone: str):
+async def get_channels(phone: str, refresh: bool = False):
+    now = time.time()
+    cached = _channels_cache.get(phone)
+    if not refresh and cached and cached.get("items") is not None:
+        is_fresh = now - cached.get("fetched_at", 0) < CHANNEL_CACHE_TTL_SECONDS
+        cooldown_until = cached.get("cooldown_until", 0)
+        if is_fresh or now < cooldown_until:
+            return cached["items"]
+
+    lock = _channels_locks.setdefault(phone, asyncio.Lock())
+    async with lock:
+        now = time.time()
+        cached = _channels_cache.get(phone)
+        if not refresh and cached and cached.get("items") is not None:
+            is_fresh = now - cached.get("fetched_at", 0) < CHANNEL_CACHE_TTL_SECONDS
+            cooldown_until = cached.get("cooldown_until", 0)
+            if is_fresh or now < cooldown_until:
+                return cached["items"]
+
+        if cached and now < cached.get("cooldown_until", 0):
+            retry_after = max(1, int(cached["cooldown_until"] - now))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Telegram rate limit active. Try again in {retry_after}s.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     try:
         client = await auth_module.get_authenticated_client(phone)
     except ValueError as e:
         raise HTTPException(400, str(e))
     try:
-        dialogs = await client.get_dialogs(limit=500)
+        try:
+            dialogs = await client.get_dialogs(limit=500)
+        except FloodWaitError as e:
+            wait = int(e.seconds) + CHANNEL_FLOOD_GRACE_SECONDS
+            if wait <= 10:
+                await asyncio.sleep(wait)
+                dialogs = await client.get_dialogs(limit=500)
+            else:
+                raise
         result = []
         for d in dialogs:
             entity = d.entity
@@ -132,7 +215,29 @@ async def get_channels(phone: str):
                 "members_count": getattr(entity, "participants_count", None),
                 "unread_count": d.unread_count,
             })
-        return sorted(result, key=lambda x: x["name"].lower())
+        sorted_result = sorted(result, key=lambda x: x["name"].lower())
+        _channels_cache[phone] = {
+            "items": sorted_result,
+            "fetched_at": time.time(),
+            "cooldown_until": 0,
+        }
+        return sorted_result
+    except FloodWaitError as e:
+        wait = int(e.seconds) + CHANNEL_FLOOD_GRACE_SECONDS
+        cooldown_until = time.time() + wait
+        previous_items = cached.get("items") if cached else None
+        _channels_cache[phone] = {
+            "items": previous_items,
+            "fetched_at": cached.get("fetched_at", 0) if cached else 0,
+            "cooldown_until": cooldown_until,
+        }
+        if previous_items is not None:
+            return previous_items
+        raise HTTPException(
+            status_code=429,
+            detail=f"Telegram rate limit active. Try again in {wait}s.",
+            headers={"Retry-After": str(wait)},
+        )
     finally:
         await client.disconnect()
 
@@ -144,6 +249,11 @@ async def get_jobs():
 
 @app.post("/jobs")
 async def create_job(body: CreateJobRequest):
+    if body.options.get("send_to_destination"):
+        if not body.options.get("download_media", True):
+            raise HTTPException(400, "Automatic repost requires media downloads")
+        if not str(body.options.get("destination_channel") or "").strip():
+            raise HTTPException(400, "Destination channel is required for automatic repost")
     job_id = await jobs_module.create_and_start_job(
         body.channel_target, body.options, body.session_phone
     )
@@ -171,7 +281,7 @@ async def patch_job(job_id: str, body: PatchJobRequest):
         elif body.action == "restart":
             await jobs_module.restart_job(job_id)
         elif body.action == "continue":
-            await jobs_module.continue_job(job_id)
+            await jobs_module.continue_job(job_id, body.options)
         else:
             raise HTTPException(400, f"Unknown action: {body.action}")
         return {"ok": True}
@@ -206,9 +316,165 @@ async def job_media(job_id: str, page: int = 1, per_page: int = 50):
     return await get_media(job_id, page, per_page)
 
 
+@app.get("/jobs/{job_id}/repost-tasks")
+async def job_repost_tasks(job_id: str, limit: int = 200):
+    if not await get_job(job_id):
+        raise HTTPException(404, "Job not found")
+    return await list_repost_tasks(job_id, limit)
+
+
 @app.get("/jobs/{job_id}/topics")
 async def job_topics(job_id: str):
     return await get_topics_for_job(job_id)
+
+
+@app.post("/jobs/{job_id}/repost-media")
+async def repost_job_media(job_id: str, body: RepostJobMediaRequest):
+    job = await get_job(job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    if job["status"] in ("running", "paused", "waiting", "pending"):
+        raise HTTPException(400, "Stop or finish the job before resending media")
+
+    async def runner():
+        try:
+            await poster_module.repost_job_media(
+                job_id,
+                body.destination,
+                body.session_phone,
+                max(0, body.interval_seconds),
+                body.skip_duplicates,
+            )
+        except Exception as e:
+            await manager.broadcast("repost_update", job_id, {
+                "status": "failed",
+                "job_id": job_id,
+                "error": str(e),
+            })
+            await manager.emit_notification("Media resend failed", str(e), "error")
+
+    asyncio.create_task(runner())
+    return {"ok": True, "queued": True}
+
+
+@app.get("/albums/aggregate")
+async def aggregate_albums(
+    jobs: str = None,
+    artist: str = None,
+    limit: int = 50,
+):
+    job_ids = [j.strip() for j in jobs.split(",") if j.strip()] if jobs else None
+    return await list_albums_aggregate(job_ids, artist, limit)
+
+
+@app.get("/albums/{album_id}")
+async def album_detail(album_id: str):
+    album = await get_album(album_id)
+    if not album:
+        raise HTTPException(404, "Album not found")
+    return album
+
+
+@app.post("/repost/albums")
+async def repost_albums(body: RepostAlbumsRequest):
+    if not body.selected_albums:
+        raise HTTPException(400, "Select at least one album")
+    if not body.destination.strip():
+        raise HTTPException(400, "Destination is required")
+
+    async def runner():
+        try:
+            await poster_module.repost_albums(
+                body.selected_albums,
+                body.destination.strip(),
+                body.session_phone,
+                max(0, body.interval_seconds),
+                body.skip_duplicates,
+            )
+        except Exception as e:
+            await manager.broadcast("repost_update", None, {
+                "status": "failed",
+                "error": str(e),
+            })
+            await manager.emit_notification("Album repost failed", str(e), "error")
+
+    asyncio.create_task(runner())
+    return {"ok": True, "queued": len(body.selected_albums)}
+
+
+@app.post("/automation/enqueue")
+async def automation_enqueue(body: AutomationEnqueueRequest):
+    try:
+        task_ids = await automation_service.enqueue(body.urls)
+        return {"ok": True, "task_ids": task_ids, "count": len(task_ids)}
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/automation/tasks")
+async def automation_tasks(limit: int = 50):
+    return await automation_service.list_tasks(limit)
+
+
+@app.post("/automation/tasks/{task_id}/cancel")
+async def automation_cancel_task(task_id: int):
+    await automation_service.cancel_task(task_id)
+    return {"ok": True}
+
+
+@app.get("/automation/albums")
+async def automation_albums(query: str | None = None, limit: int = 50):
+    return await automation_service.list_albums(query, limit)
+
+
+@app.get("/automation/albums/{album_id}")
+async def automation_album(album_id: int):
+    album = await automation_service.album(album_id)
+    if not album:
+        raise HTTPException(404, "Automation album not found")
+    return album
+
+
+@app.patch("/automation/albums/{album_id}")
+async def automation_rename_album(album_id: int, body: AutomationRenameRequest):
+    try:
+        return await automation_service.rename_album(album_id, body.name)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc))
+
+
+@app.post("/automation/monitors")
+async def automation_create_monitor(body: AutomationMonitorRequest):
+    try:
+        monitor_id = await automation_service.create_monitor(body.url, body.interval_seconds)
+        return {"ok": True, "id": monitor_id}
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/automation/monitors")
+async def automation_monitors():
+    return await automation_service.list_monitors()
+
+
+@app.patch("/automation/monitors/{monitor_id}")
+async def automation_toggle_monitor(monitor_id: int, active: bool):
+    await automation_service.set_monitor_active(monitor_id, active)
+    return {"ok": True}
+
+
+@app.delete("/automation/monitors/{monitor_id}")
+async def automation_delete_monitor(monitor_id: int):
+    await automation_service.set_monitor_active(monitor_id, False)
+    return {"ok": True}
+
+
+@app.get("/automation/status")
+async def automation_status():
+    result = await automation_service.status()
+    result["jobs"] = await list_jobs()
+    result["bot_enabled"] = bool(settings.telegram_bot_token)
+    return result
 
 
 @app.get("/export/{job_id}/csv")
@@ -283,10 +549,13 @@ async def lookup_user(query: str, phone: str):
 
 @app.get("/settings")
 async def get_settings():
+    download_dir = await get_setting("download_dir", settings.download_dir)
+    download_dirs = parse_storage_roots(await get_setting("download_dirs"), download_dir)
     return {
         "api_id": await get_setting("api_id", str(settings.api_id)),
         "api_hash": await get_setting("api_hash", settings.api_hash),
-        "download_dir": await get_setting("download_dir", settings.download_dir),
+        "download_dir": download_dirs[0] if download_dirs else download_dir,
+        "download_dirs": download_dirs,
         "webhook_url": await get_setting("webhook_url", settings.webhook_url),
         "webhook_keywords": await get_setting("webhook_keywords", settings.webhook_keywords),
     }
@@ -299,8 +568,15 @@ async def update_settings(body: UpdateSettingsRequest):
             await set_setting("api_id", str(body.api_id))
         if body.api_hash is not None:
             await set_setting("api_hash", body.api_hash)
-        if body.download_dir is not None:
-            await set_setting("download_dir", body.download_dir)
+        if body.download_dirs is not None:
+            download_dirs = parse_storage_roots(body.download_dirs, body.download_dir or settings.download_dir)
+            await set_setting("download_dirs", storage_roots_to_json(download_dirs))
+            if download_dirs:
+                await set_setting("download_dir", download_dirs[0])
+        elif body.download_dir is not None:
+            download_dirs = parse_storage_roots([body.download_dir], settings.download_dir)
+            await set_setting("download_dir", download_dirs[0] if download_dirs else body.download_dir)
+            await set_setting("download_dirs", storage_roots_to_json(download_dirs))
         if body.webhook_url is not None:
             await set_setting("webhook_url", body.webhook_url)
         if body.webhook_keywords is not None:

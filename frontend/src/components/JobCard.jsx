@@ -186,9 +186,9 @@ export function JobCard({ job, onAction }) {
           </button>
         )}
         {['completed', 'stopped', 'failed'].includes(job.status) && (
-          <button className="btn btn-primary btn-sm" onClick={() => act('continue')} disabled={acting}>
-            <FastForward size={13} /> Continue
-          </button>
+          <Link to={`/jobs/${job.id}`} className="btn btn-primary btn-sm">
+            <FastForward size={13} /> Adjust Continue
+          </Link>
         )}
         {['completed', 'stopped', 'failed'].includes(job.status) && (
           <button className="btn btn-secondary btn-sm" onClick={() => act('restart')} disabled={acting}>

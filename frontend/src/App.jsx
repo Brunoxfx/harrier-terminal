@@ -5,7 +5,9 @@ import { Dashboard } from './components/Dashboard'
 import { JobsPage } from './components/JobsPage'
 import { JobDetail } from './components/JobDetail'
 import { DataPage } from './components/DataPage'
+import { AlbumReposter } from './components/AlbumReposter'
 import { LookupPage } from './components/LookupPage'
+import { Automation } from './components/Automation'
 import { Settings } from './components/Settings'
 import { ToastContainer, useToast } from './components/Toast'
 import { useWebSocket } from './hooks/useWebSocket'
@@ -37,7 +39,9 @@ function AppInner() {
             <Route path="/jobs" element={<JobsPage wsEvents={wsEvents} />} />
             <Route path="/jobs/:id" element={<JobDetail wsEvents={wsEvents} />} />
             <Route path="/data" element={<DataPage />} />
+            <Route path="/album-reposter" element={<AlbumReposter wsEvents={wsEvents} />} />
             <Route path="/lookup" element={<LookupPage />} />
+            <Route path="/automation" element={<Automation />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>

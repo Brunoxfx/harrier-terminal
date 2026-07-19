@@ -8,7 +8,9 @@ const navLinks = [
   { to: '/', label: 'Dashboard' },
   { to: '/jobs', label: 'Jobs' },
   { to: '/data', label: 'Data' },
+  { to: '/album-reposter', label: 'Albums' },
   { to: '/lookup', label: 'Lookup' },
+  { to: '/automation', label: 'Automation' },
   { to: '/settings', label: 'Settings' },
 ]
 

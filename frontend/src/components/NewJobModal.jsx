@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
-import { X, Plus, Loader2, Download, FileText, Layers, RefreshCw, Clock } from 'lucide-react'
+import { X, Plus, Loader2, Download, FileText, Layers, RefreshCw, Clock, Send } from 'lucide-react'
 import { jobsApi, authApi } from '../api/client'
 import { useToast } from './Toast'
 
@@ -11,6 +11,9 @@ export function NewJobModal({ open, onClose, onCreated, prefill = {} }) {
   const [downloadMedia, setDownloadMedia] = useState(true)
   const [scrapeText, setScrapeText] = useState(true)
   const [messageLimit, setMessageLimit] = useState('')
+  const [mediaLimit, setMediaLimit] = useState('')
+  const [sendToDestination, setSendToDestination] = useState(false)
+  const [destinationChannel, setDestinationChannel] = useState('')
   const [continuous, setContinuous] = useState(false)
   const [continuousInterval, setContinuousInterval] = useState(300)
   const [loading, setLoading] = useState(false)
@@ -30,12 +33,19 @@ export function NewJobModal({ open, onClose, onCreated, prefill = {} }) {
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!channel.trim() || !sessionPhone) return
+    if (sendToDestination && !destinationChannel.trim()) {
+      toast('Destination required', 'Add a destination channel before starting the job', 'error')
+      return
+    }
     setLoading(true)
     try {
       const { data } = await jobsApi.create(channel.trim(), sessionPhone, {
         download_media: downloadMedia,
         scrape_text: scrapeText,
         message_limit: messageLimit ? parseInt(messageLimit) : 0,
+        media_limit: mediaLimit ? parseInt(mediaLimit) : 0,
+        send_to_destination: sendToDestination,
+        destination_channel: sendToDestination ? destinationChannel.trim() : '',
         continuous,
         continuous_interval: continuousInterval,
       })
@@ -43,6 +53,9 @@ export function NewJobModal({ open, onClose, onCreated, prefill = {} }) {
       onCreated(data.job_id)
       onClose()
       setChannel('')
+      setMediaLimit('')
+      setSendToDestination(false)
+      setDestinationChannel('')
     } catch (err) {
       toast('Failed', err.response?.data?.detail || 'Could not start job', 'error')
     }
@@ -126,7 +139,14 @@ export function NewJobModal({ open, onClose, onCreated, prefill = {} }) {
                     label="Download media files"
                     description="Photos, videos, documents"
                     checked={downloadMedia}
-                    onChange={setDownloadMedia}
+                    onChange={(checked) => {
+                      setDownloadMedia(checked)
+                      if (!checked) {
+                        setMediaLimit('')
+                        setSendToDestination(false)
+                        setDestinationChannel('')
+                      }
+                    }}
                   />
                   <Toggle
                     icon={<FileText size={14} />}
@@ -149,6 +169,45 @@ export function NewJobModal({ open, onClose, onCreated, prefill = {} }) {
                       style={{ marginTop: '0.5rem' }}
                     />
                   </div>
+
+                  <div className="form-group">
+                    <label className="label" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <Download size={13} /> Media limit
+                    </label>
+                    <input
+                      value={mediaLimit}
+                      onChange={(e) => setMediaLimit(e.target.value)}
+                      placeholder="Stop after this many media files"
+                      type="number"
+                      min="1"
+                      disabled={!downloadMedia}
+                      style={{ marginTop: '0.5rem', opacity: downloadMedia ? 1 : 0.55 }}
+                    />
+                  </div>
+
+                  <Toggle
+                    icon={<Send size={14} />}
+                    label="Send media to destination"
+                    description="After downloading the selected amount, post files to another channel"
+                    checked={sendToDestination}
+                    onChange={setSendToDestination}
+                    disabled={!downloadMedia}
+                  />
+
+                  {sendToDestination && (
+                    <div className="form-group">
+                      <label className="label" style={{ marginBottom: 0, display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                        <Send size={13} /> Destination channel
+                      </label>
+                      <input
+                        value={destinationChannel}
+                        onChange={(e) => setDestinationChannel(e.target.value)}
+                        placeholder="@destination, t.me/destination, or channel ID"
+                        required={sendToDestination}
+                        style={{ marginTop: '0.5rem' }}
+                      />
+                    </div>
+                  )}
 
                   <Toggle
                     icon={<RefreshCw size={14} />}
@@ -181,7 +240,7 @@ export function NewJobModal({ open, onClose, onCreated, prefill = {} }) {
                   <button
                     type="submit"
                     className="btn btn-primary"
-                    disabled={loading || !channel.trim() || !sessionPhone}
+                    disabled={loading || !channel.trim() || !sessionPhone || (sendToDestination && !destinationChannel.trim())}
                     style={{ flex: 1, justifyContent: 'center' }}
                   >
                     {loading ? <Loader2 size={15} style={{ animation: 'spin 0.8s linear infinite' }} /> : <Plus size={15} />}
@@ -197,13 +256,20 @@ export function NewJobModal({ open, onClose, onCreated, prefill = {} }) {
   )
 }
 
-function Toggle({ icon, label, description, checked, onChange }) {
+function Toggle({ icon, label, description, checked, onChange, disabled = false }) {
   return (
-    <label style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer', userSelect: 'none' }}>
+    <label style={{
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.75rem',
+      cursor: disabled ? 'not-allowed' : 'pointer',
+      userSelect: 'none',
+      opacity: disabled ? 0.55 : 1,
+    }}>
       <div style={{
         width: 36, height: 20,
         borderRadius: 99,
-        background: checked ? 'var(--accent)' : 'var(--border)',
+        background: checked && !disabled ? 'var(--accent)' : 'var(--border)',
         position: 'relative',
         transition: 'background 0.15s',
         flexShrink: 0,
@@ -216,7 +282,7 @@ function Toggle({ icon, label, description, checked, onChange }) {
           background: '#fff',
           transition: 'left 0.15s',
         }} />
-        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)}
+        <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)}
           style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }} />
       </div>
       <div style={{ flex: 1 }}>

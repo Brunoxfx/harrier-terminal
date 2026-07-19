@@ -1,4 +1,5 @@
 import asyncio
+import json
 import uuid
 from database import create_job, update_job, get_job
 from scraper import run_scraper, pause_job, resume_job, stop_job
@@ -61,17 +62,26 @@ async def restart_job(job_id: str):
     task.add_done_callback(lambda t: _running_tasks.pop(job_id, None))
 
 
-async def continue_job(job_id: str):
+async def continue_job(job_id: str, options: dict | None = None):
     job = await get_job(job_id)
     if not job:
         raise ValueError("Job not found")
     if job["status"] in ("running", "paused"):
         raise ValueError("Job is already running")
+
+    update_fields = {
+        "status": "pending",
+        "error_message": None,
+        "completed_at": None,
+    }
+    if options:
+        current_options = json.loads(job.get("options") or "{}")
+        current_options.update(options)
+        update_fields["options"] = json.dumps(current_options)
+
     await update_job(
         job_id,
-        status="pending",
-        error_message=None,
-        completed_at=None,
+        **update_fields,
     )
     task = asyncio.create_task(run_scraper(job_id))
     _running_tasks[job_id] = task
