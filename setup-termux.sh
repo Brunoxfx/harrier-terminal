@@ -8,12 +8,12 @@ fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 pkg update
-pkg install -y python git clang libjpeg-turbo libpng freetype openssl
+pkg install -y python git
 python -m venv "$ROOT/backend/venv"
 "$ROOT/backend/venv/bin/python" -m pip install --upgrade pip
 "$ROOT/backend/venv/bin/python" -m pip install -r "$ROOT/backend/requirements-termux.txt"
-"$ROOT/backend/venv/bin/python" -m pip install cryptg || echo "cryptg acceleration unavailable; Telethon will use its Python fallback."
 
-echo "Harrier is ready. Run: ./harrier.sh"
+echo "Harrier remote client is ready."
+echo "Run: ./harrier.sh --remote http://PC-IP:8000 --token YOUR_TOKEN"
 echo "For shared exports, run termux-setup-storage once."
-echo "Disable battery optimization for Termux before long local jobs."
+echo "Keep the PC Harrier process running while using the mobile client."

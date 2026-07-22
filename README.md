@@ -60,12 +60,13 @@ Copy the generated token and connect from Termux:
 ./harrier.sh --remote http://PC-IP:8000 --token GENERATED_TOKEN
 ```
 
-For a fully local Android installation, install an official Termux build and run:
+For Android/Termux, install the lightweight remote client (it avoids native Rust
+build dependencies such as `watchfiles`) and run:
 
 ```bash
 chmod +x setup-termux.sh harrier.sh
 ./setup-termux.sh
-./harrier.sh
+./harrier.sh --remote http://PC-IP:8000 --token GENERATED_TOKEN
 ```
 
 Android may stop long background processes. Remote control is recommended for long jobs.
